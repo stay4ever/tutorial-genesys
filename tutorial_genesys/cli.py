@@ -40,6 +40,13 @@ def pipeline(
 
     result = asyncio.run(_run())
 
+    if result.fatal_error:
+        console.print(Panel(
+            f"[red]{result.fatal_kind or 'error'}[/red]: {result.fatal_error}",
+            title="Pipeline aborted",
+            border_style="red",
+        ))
+
     console.print()
     console.print(Panel(
         f"[green]{len(result.successful)}[/green] tutorials generated, "
@@ -66,7 +73,12 @@ def pipeline(
     if result.failed:
         console.print("\n[red]Failed:[/red]")
         for r in result.failed:
-            console.print(f"  • {r.topic}: {r.error}")
+            console.print(f"  • {r.topic}: ({r.error_kind or 'error'}) {r.error}")
+
+    if result.latest_file:
+        console.print(f"\nLatest run file: {result.latest_file}")
+
+    raise typer.Exit(code=result.exit_code)
 
 
 @app.command()
@@ -98,6 +110,7 @@ def generate(
             console.print(f"Saved to: {result.manifest.html_file}")
     else:
         console.print(f"[red]Failed:[/red] {result.error}")
+        raise typer.Exit(code=1)
 
 
 @app.command()

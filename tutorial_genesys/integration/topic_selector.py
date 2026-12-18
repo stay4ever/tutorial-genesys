@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 
+from tutorial_genesys.config.settings import get_settings
 from tutorial_genesys.integration.hunter_client import HunterClient, HunterTutorial
+from tutorial_genesys.integration.relevance import is_ai_relevant, is_awesome_list
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +36,35 @@ class TopicCandidate:
         )
 
 
+def _parse(ts: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).replace(tzinfo=None)
+    except (ValueError, AttributeError):
+        return None
+
+
+def filter_to_latest_run(tutorials: list[HunterTutorial], days: int) -> list[HunterTutorial]:
+    """Keep items discovered within `days` of the newest item (Hunter's latest run)."""
+    stamps = [d for d in (_parse(t.discovered_at) for t in tutorials) if d]
+    if not stamps:
+        return tutorials
+    cutoff = max(stamps) - timedelta(days=days)
+    recent = [t for t in tutorials if (d := _parse(t.discovered_at)) and d >= cutoff]
+    return recent or tutorials
+
+
+def filter_relevant(tutorials: list[HunterTutorial], min_score: float) -> list[HunterTutorial]:
+    """Drop awesome-lists and anything that is not clearly about AI."""
+    kept = []
+    for t in tutorials:
+        if is_awesome_list(t.title, t.url):
+            continue
+        if not is_ai_relevant(t.topic, t.title, t.summary, " ".join(t.tags), min_score=min_score):
+            continue
+        kept.append(t)
+    return kept
+
+
 class TopicSelector:
     """Selects the best topics to generate tutorials for."""
 
@@ -48,9 +80,22 @@ class TopicSelector:
         - Good quality source material (better inputs = better output)
         - Topic diversity (don't write 5 tutorials on the same sub-topic)
         """
-        tutorials = await self._client.get_top_tutorials(limit=100)
+        settings = get_settings()
+        tutorials = await self._client.get_top_tutorials(limit=500)
         if not tutorials:
             logger.warning("No tutorials from Hunter — nothing to select")
+            return []
+
+        total = len(tutorials)
+        tutorials = filter_to_latest_run(tutorials, settings.hunter_recent_days)
+        recent = len(tutorials)
+        tutorials = filter_relevant(tutorials, settings.topic_min_relevance)
+        logger.info(
+            "Hunter items: %d total, %d in latest run, %d AI-relevant",
+            total, recent, len(tutorials),
+        )
+        if not tutorials:
+            logger.warning("No AI-relevant tutorials in Hunter's latest run")
             return []
 
         # Group by topic
