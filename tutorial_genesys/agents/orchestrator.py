@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from tutorial_genesys.agents.researcher import Researcher
+from tutorial_genesys.agents.researcher import Researcher, ResearchError
 from tutorial_genesys.agents.writer import Writer
 from tutorial_genesys.agents.illustrator import Illustrator
 from tutorial_genesys.agents.reviewer import Reviewer
 from tutorial_genesys.agents.publisher import Publisher
+from tutorial_genesys.integration.claude_cli_client import ClaudeAuthError, ClaudeCLIError
+from tutorial_genesys.delivery.latest import clear_latest, write_latest
 from tutorial_genesys.integration.topic_selector import TopicSelector, TopicCandidate
 from tutorial_genesys.integration.hunter_client import HunterTutorial
 from tutorial_genesys.models.tutorial_content import TutorialContent
@@ -28,18 +30,32 @@ class GenerationResult:
     tutorial: TutorialContent | None = None
     review: ReviewReport | None = None
     manifest: PublishManifest | None = None
+    html: str = ""
     success: bool = False
     error: str = ""
+    error_kind: str = ""  # auth | llm | research | no_concepts | too_short | quality | other
 
 
 @dataclass
 class PipelineResult:
     """Result of a full pipeline run."""
     results: list[GenerationResult] = field(default_factory=list)
+    fatal_error: str = ""
+    fatal_kind: str = ""
+    latest_file: str = ""
 
     @property
     def successful(self) -> list[GenerationResult]:
         return [r for r in self.results if r.success]
+
+    @property
+    def exit_code(self) -> int:
+        """Non-zero when nothing was generated or the run aborted on an error."""
+        if self.fatal_error:
+            return 2
+        if self.results and not self.successful:
+            return 1
+        return 0
 
     @property
     def failed(self) -> list[GenerationResult]:
@@ -72,12 +88,31 @@ class Orchestrator:
         logger.info("=== Tutorial Genesys Pipeline Starting ===")
         logger.info("Deploy mode: %s", "ON" if deploy else "OFF (local only)")
         pipeline_result = PipelineResult()
+        output_dir = get_settings().output_path
+        clear_latest(output_dir)  # a failed run must never leave last run's file behind
+
+        # Step 0: fail fast on auth/backend problems instead of reporting "no concepts"
+        try:
+            self.researcher.client.preflight(self.researcher.model)
+        except ClaudeCLIError as e:
+            kind = "auth" if isinstance(e, ClaudeAuthError) else "llm"
+            pipeline_result.fatal_error = str(e)
+            pipeline_result.fatal_kind = kind
+            logger.error("LLM preflight failed (%s): %s", kind, e)
+            if kind == "auth":
+                logger.error(
+                    "Fix: run `claude login`, set CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) "
+                    "or set ANTHROPIC_API_KEY."
+                )
+            return pipeline_result
 
         # Step 1: Select topics
         logger.info("Step 1: Selecting topics from Tutorial Hunter...")
         candidates = await self.topic_selector.select_topics(max_topics=max_tutorials)
         if not candidates:
             logger.warning("No topics selected. Pipeline ending early.")
+            pipeline_result.fatal_error = "No topics selected from Tutorial Hunter"
+            pipeline_result.fatal_kind = "no_topics"
             return pipeline_result
 
         # Step 2-5: Generate each tutorial
@@ -88,6 +123,19 @@ class Orchestrator:
             )
             result = self._generate_one(candidate, deploy=deploy)
             pipeline_result.results.append(result)
+            if result.error_kind == "auth":
+                pipeline_result.fatal_error = result.error
+                pipeline_result.fatal_kind = "auth"
+                logger.error("Authentication failed mid-run; aborting remaining topics")
+                break
+
+        latest = write_latest(
+            output_dir,
+            [(r.tutorial, r.html) for r in pipeline_result.successful if r.tutorial],
+        )
+        if latest:
+            pipeline_result.latest_file = str(latest)
+            logger.info("Wrote %s", latest)
 
         logger.info(
             "=== Pipeline Complete: %d successful, %d failed ===",
@@ -112,6 +160,7 @@ class Orchestrator:
 
             if not brief.concepts:
                 result.error = "Research produced no concepts"
+                result.error_kind = "no_concepts"
                 logger.warning("  Research failed: no concepts")
                 return result
 
@@ -122,6 +171,7 @@ class Orchestrator:
 
             if tutorial.word_count < 500:
                 result.error = f"Tutorial too short ({tutorial.word_count} words)"
+                result.error_kind = "too_short"
                 logger.warning("  Writing failed: too short")
                 return result
 
@@ -130,10 +180,12 @@ class Orchestrator:
             review = self.reviewer.review(tutorial)
             result.review = review
             tutorial = self.reviewer.apply_suggestions(tutorial, review)
+            result.tutorial = tutorial
 
             # Publish
             logger.info("  [4/4] Publishing...")
             html = self.publisher.render(tutorial)
+            result.html = html
             if deploy:
                 manifest = self.publisher.deploy_to_pulse(tutorial, html)
             else:
@@ -148,13 +200,23 @@ class Orchestrator:
                 )
             else:
                 result.error = f"Review score too low ({review.overall_score})"
+                result.error_kind = "quality"
                 logger.warning(
                     "  Tutorial below quality threshold: score=%d",
                     review.overall_score,
                 )
 
+        except ClaudeAuthError as e:
+            result.error, result.error_kind = str(e), "auth"
+            logger.error("  Authentication failed: %s", e)
+        except ClaudeCLIError as e:
+            result.error, result.error_kind = str(e), "llm"
+            logger.error("  LLM call failed: %s", e)
+        except ResearchError as e:
+            result.error, result.error_kind = str(e), "research"
+            logger.error("  Research failed: %s", e)
         except Exception as e:
-            result.error = str(e)
+            result.error, result.error_kind = str(e), "other"
             logger.error("  Generation failed: %s", e)
 
         return result

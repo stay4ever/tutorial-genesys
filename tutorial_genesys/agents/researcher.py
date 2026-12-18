@@ -7,11 +7,15 @@ import logging
 
 from tutorial_genesys.config.settings import get_settings
 from tutorial_genesys.config.prompts import RESEARCHER_PROMPT
-from tutorial_genesys.integration.claude_cli_client import ClaudeCLIClient
+from tutorial_genesys.integration.claude_cli_client import ClaudeCLIClient, ClaudeCLIError
 from tutorial_genesys.integration.hunter_client import HunterTutorial
 from tutorial_genesys.models.research_brief import ResearchBrief
 
 logger = logging.getLogger(__name__)
+
+
+class ResearchError(RuntimeError):
+    """Research could not be completed (distinct from a brief with no concepts)."""
 
 
 class Researcher:
@@ -21,6 +25,14 @@ class Researcher:
         settings = get_settings()
         self._client = ClaudeCLIClient()
         self._model = settings.writer_model  # Use best model for research
+
+    @property
+    def client(self) -> ClaudeCLIClient:
+        return self._client
+
+    @property
+    def model(self) -> str:
+        return self._model
 
     def research(
         self,
@@ -91,34 +103,8 @@ class Researcher:
             )
             return brief
 
-        except json.JSONDecodeError as e:
-            logger.error("Failed to parse research response as JSON: %s", e)
-            from tutorial_genesys.models.research_brief import Concept, RealWorldExample, CodeExample
-            return ResearchBrief(
-                topic=topic,
-                title=f"Understanding {topic}",
-                subtitle=f"A comprehensive guide to {topic}",
-                source_urls=source_urls,
-                concepts=[Concept(
-                    name=topic,
-                    explanation=f"An exploration of {topic} and its impact on AI development.",
-                    analogy="Think of it as a new tool in your developer toolkit.",
-                    real_world_example=RealWorldExample(
-                        company_or_industry="AI industry",
-                        use_case=f"Applying {topic} to real-world AI workflows",
-                        impact="Improved productivity and developer experience",
-                    ),
-                    code_example=CodeExample(
-                        language="python",
-                        description=f"Basic example related to {topic}",
-                        code="# Example coming soon\nprint('Hello from the AI world!')",
-                    ),
-                )],
-            )
-        except Exception as e:
-            logger.error("Research failed: %s", e)
-            return ResearchBrief(
-                topic=topic,
-                title=f"Understanding {topic}",
-                source_urls=source_urls,
-            )
+        except ClaudeCLIError:
+            raise
+        except (json.JSONDecodeError, ValueError) as e:
+            logger.error("Failed to parse research response as a brief: %s", e)
+            raise ResearchError(f"Research response was not a valid brief: {e}") from e

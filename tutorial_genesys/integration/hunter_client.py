@@ -31,6 +31,7 @@ class HunterTutorial:
     final_rank: float
     tags: list[str]
     engagement: dict
+    discovered_at: str = ""
 
 
 @dataclass
@@ -76,6 +77,7 @@ class HunterClient:
                             final_rank=t.get("final_rank", 0),
                             tags=t.get("tags", []),
                             engagement=t.get("engagement", {}),
+                            discovered_at=str(t.get("discovered_at") or ""),
                         )
                         for t in data.get("tutorials", [])
                     ]
@@ -119,6 +121,7 @@ class HunterClient:
                     final_rank=r["final_rank"] or 0,
                     tags=json.loads(r["tags_json"] or "[]"),
                     engagement=json.loads(r["engagement_json"] or "{}"),
+                    discovered_at=str(r["discovered_at"] or ""),
                 )
             )
         return tutorials

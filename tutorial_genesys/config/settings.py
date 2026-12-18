@@ -12,6 +12,11 @@ class Settings(BaseSettings):
 
     # LLM — routed through the local `claude` CLI (Claude.ai subscription usage,
     # not Anthropic API credits). Requires `claude login` to have been run.
+    # Backend: "auto" uses the Anthropic API when ANTHROPIC_API_KEY is set, else the CLI.
+    # Unattended CLI runs need CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`).
+    claude_backend: str = "auto"
+    anthropic_api_key: str = ""
+    claude_code_oauth_token: str = ""
     writer_model: str = "claude-opus-4-6"
     classifier_model: str = "claude-haiku-4-5-20251001"
 
@@ -24,6 +29,10 @@ class Settings(BaseSettings):
     pulse_api_key: str = ""
     pulse_author_name: str = "The Pulse AI"
     pulse_category: str = "AI Guides"
+
+    # Topic selection
+    topic_min_relevance: float = 1.0
+    hunter_recent_days: int = 3
 
     # Output
     output_dir: str = "./output"
