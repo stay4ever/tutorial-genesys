@@ -73,18 +73,22 @@ class Orchestrator:
         self.reviewer = Reviewer()
         self.publisher = Publisher()
 
-    async def run(self, max_tutorials: int = 3, deploy: bool = False) -> PipelineResult:
+    async def run(
+        self, max_tutorials: int = 3, deploy: bool | None = None
+    ) -> PipelineResult:
         """Execute the full pipeline: select → research → write → review → publish.
 
         1. Select top topics from Tutorial Hunter
         2. For each topic: research → write → review → publish
         3. Only publish if review score >= 70
-        4. Auto-deploy to ai-evolution.com.au when PULSE_API_KEY is configured
+        4. Auto-deploy to ai-evolution.com.au when PULSE_API_KEY is configured,
+           unless deploy is explicitly False
         """
         from tutorial_genesys.config.settings import get_settings
-        if not deploy and get_settings().pulse_api_key:
-            deploy = True
-            logger.info("PULSE_API_KEY detected — production deployment enabled")
+        if deploy is None:
+            deploy = bool(get_settings().pulse_api_key)
+            if deploy:
+                logger.info("PULSE_API_KEY detected — production deployment enabled")
         logger.info("=== Tutorial Genesys Pipeline Starting ===")
         logger.info("Deploy mode: %s", "ON" if deploy else "OFF (local only)")
         pipeline_result = PipelineResult()

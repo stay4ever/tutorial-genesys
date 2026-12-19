@@ -5,6 +5,7 @@ import asyncio
 import logging
 import webbrowser
 from pathlib import Path
+from typing import Optional
 
 import typer
 from rich.console import Console
@@ -26,7 +27,11 @@ def _setup_logging(level: str = "INFO") -> None:
 @app.command()
 def pipeline(
     max_tutorials: int = typer.Option(3, help="Max tutorials to generate"),
-    deploy: bool = typer.Option(False, help="Deploy to ai-evolution.com.au"),
+    deploy: Optional[bool] = typer.Option(
+        None,
+        "--deploy/--no-deploy",
+        help="Deploy to ai-evolution.com.au (default: only if PULSE_API_KEY is set)",
+    ),
     log_level: str = typer.Option("INFO", help="Log level"),
 ) -> None:
     """Run the full pipeline: select topics from Hunter -> generate tutorials."""
